@@ -139,6 +139,29 @@ class PrepareReleaseBranchTest(unittest.TestCase):
                         "riscv.patch",
                     )
 
+    def test_snapshot_fix_is_only_omitted_after_upstream_fix(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            upstream, origin, checkout = self.make_repositories(Path(name))
+            self.git(upstream, "switch", "--detach", "v1.0.0")
+            for filename in ("riscv.patch", "BUILD.gn"):
+                (upstream / filename).write_text("fork changes\n")
+                self.git(upstream, "add", filename)
+                self.git(upstream, "commit", "-m", f"Add {filename}")
+            tip = self.git(upstream, "rev-parse", "HEAD")
+            self.git(upstream, "push", str(origin), "HEAD:refs/heads/v1.0.0-riscv")
+            self.git(upstream, "switch", "--detach", "v1.1.0")
+            (upstream / "BUILD.gn").write_text("upstream fix\n")
+            self.git(upstream, "add", "BUILD.gn")
+            self.git(upstream, "commit", "-m", "Fix snapshot stripping upstream")
+            self.git(upstream, "tag", "v1.1.1")
+
+            with patch.dict("scripts.sync_upstream_releases.SNAPSHOT_FIX_UPSTREAM", {tip: Version(1, 1, 1)}):
+                for target, expected in (("1.1.0", "fork changes"), ("1.1.1", "upstream fix")):
+                    plan = ReleasePlan(Version.parse(target), "v1.0.0-riscv")
+                    prepare_release_branch(plan, checkout)
+                    self.assertEqual(self.git(checkout, "show", "HEAD:BUILD.gn"), expected)
+                    self.assertEqual(self.git(checkout, "show", "HEAD:riscv.patch"), "fork changes")
+
     def test_no_patch_source_fails_before_pushing(self) -> None:
         with tempfile.TemporaryDirectory() as name:
             upstream, origin, checkout = self.make_repositories(Path(name))
