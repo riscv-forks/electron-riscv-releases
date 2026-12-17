@@ -234,12 +234,27 @@ def resolve_patch_source(
     raise RuntimeError(f"No fork changes found in older RISC-V branches for {plan.target.tag}")
 
 
+# Upstream now guards the whole stripping block and uses root_build_dir.
+# Only omit the reviewed snapshot-only tips, never later fork changes.
+SNAPSHOT_FIX_UPSTREAM = {
+    "6516a04669f0f5e472c3d2fc9f803758e15d96b5": Version(43, 10, 0),
+    "77f381328a9dc369f53715afe4547e65f4633631": Version(44, 13, 1),
+    "e80f592f1be4230a71c98015027ab39996b125fc": Version(45, 8, 0),
+}
+
+
 def prepare_release_branch(plan: ReleasePlan, checkout_dir: Path) -> None:
     previous_tag = plan.previous_branch.removesuffix("-riscv")
     fetch_source_branch(plan.previous_branch, checkout_dir)
     fetch_upstream_tag(previous_tag, checkout_dir)
     fetch_upstream_tag(plan.target.tag, checkout_dir)
-    run(["git", "switch", "-C", plan.head_branch, f"origin/{plan.previous_branch}"], cwd=checkout_dir)
+    source = f"origin/{plan.previous_branch}"
+    tip = run(["git", "rev-parse", source], cwd=checkout_dir, capture=True).strip()
+    fixed_in = SNAPSHOT_FIX_UPSTREAM.get(tip)
+    if fixed_in and plan.target.major == fixed_in.major and plan.target >= fixed_in:
+        log(f"Omitting snapshot fix {tip} included upstream since {fixed_in.tag}")
+        source += "^"
+    run(["git", "switch", "-C", plan.head_branch, source], cwd=checkout_dir)
     run(["git", "merge-base", "--is-ancestor", previous_tag, "HEAD"], cwd=checkout_dir)
     run(["git", "rebase", "--onto", plan.target.tag, previous_tag], cwd=checkout_dir)
     head_commit = run(["git", "rev-parse", "HEAD"], cwd=checkout_dir, capture=True).strip()
